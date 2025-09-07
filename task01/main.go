@@ -44,7 +44,7 @@ func EthTransaction() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	privateKey, err := crypto.HexToECDSA("")
+	privateKey, err := crypto.HexToECDSA("5dfd1a368a3044bdf14e89d44a29ff9f3f5e96dc3babed6c49194df897ecb5cd")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -60,26 +60,76 @@ func EthTransaction() {
 	}
 
 	value := big.NewInt(800000000000000000) // in wei (1 eth)
-	gasLimit := uint64(21000)               // in units
-	gasPrice, err := client.SuggestGasPrice(context.Background())
-
+	//gasLimit := uint64(21000)               // in units
+	//gasPrice, err := client.SuggestGasPrice(context.Background())
+	//
 	toAddress := common.HexToAddress("0x8Eb3757090317138143958586dc0F0D473cfa969")
-	var data []byte
-	tx := types.NewTransaction(nonce, toAddress, value, gasLimit, gasPrice, data)
-
+	//var data []byte
+	//tx := types.NewTransaction(nonce, toAddress, value, gasLimit, gasPrice, data)
+	//
 	chainID, err := client.NetworkID(context.Background())
 	if err != nil {
 		log.Fatal(err)
 	}
-	signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), privateKey)
+	//signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), privateKey)
+	//if err != nil {
+	//	log.Fatal(err)
+	//}
+	//err = client.SendTransaction(context.Background(), signedTx)
+	//if err != nil {
+	//	log.Fatal(err)
+	//}
+	//fmt.Printf("signedTx: %s", signedTx.Hash().Hex())
+
+	// 1 用 EIP-1559 费用
+	tipCap, err := client.SuggestGasTipCap(context.Background()) // maxPriorityFeePerGas
 	if err != nil {
 		log.Fatal(err)
 	}
-	err = client.SendTransaction(context.Background(), signedTx)
+	head, err := client.HeaderByNumber(context.Background(), nil)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("signedTx: %s", signedTx.Hash().Hex())
+	baseFee := head.BaseFee
+	// 给 maxFee 留一定冗余（baseFee*2 + tip）
+	maxFee := new(big.Int).Add(new(big.Int).Mul(baseFee, big.NewInt(2)), tipCap)
+
+	// 2 估算 gas（特别是给合约转账时）
+	msg := ethereum.CallMsg{
+		From:  fromAddress,
+		To:    &toAddress,
+		Value: value, // 0.8 ETH
+		Data:  nil,
+	}
+	gasLimit, err := client.EstimateGas(context.Background(), msg)
+	if err != nil {
+		// 如果这里失败，多半就是合约不接受原生 ETH（non-payable）或逻辑会 revert
+		log.Fatal("EstimateGas failed, likely non-payable or revert:", err)
+	}
+
+	// 3 构造动态费交易
+	tx := types.NewTx(&types.DynamicFeeTx{
+		ChainID:   chainID,
+		Nonce:     nonce,
+		GasTipCap: tipCap,
+		GasFeeCap: maxFee,
+		Gas:       gasLimit,
+		To:        &toAddress,
+		Value:     value,
+		Data:      nil,
+	})
+
+	// 4 签名并发送
+	signedTx, err := types.SignTx(tx, types.NewCancunSigner(chainID), privateKey)
+	// 如果你的 go-ethereum 版本较旧，用 NewLondonSigner 或 NewEIP155Signer
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := client.SendTransaction(context.Background(), signedTx); err != nil {
+		log.Fatal(err) // 注意这里的错误信息，很多时候能直说原因
+	}
+	fmt.Println("hash:", signedTx.Hash().Hex())
 
 }
 
@@ -146,16 +196,21 @@ func check1() {
 
 func main() {
 	//查询区块
-	SelectBlock()
+	//SelectBlock()
 	//eth转账
-	EthTransaction()
+	//EthTransaction()
 	//check()
 	//check1()
-	//client, err := ethclient.Dial("https://sepolia.infura.io/v3/abc1efc03add4d31965d4d0c65245326")
-	//if err != nil {
-	//	log.Fatal(err)
-	//}
-	//toAddress := common.HexToAddress("0x8Eb3757090317138143958586dc0F0D473cfa969")
+	client, err := ethclient.Dial("https://sepolia.infura.io/v3/abc1efc03add4d31965d4d0c65245326")
+	if err != nil {
+		log.Fatal(err)
+	}
+	toAddress := common.HexToAddress("0x8Eb3757090317138143958586dc0F0D473cfa969")
 	//code, _ := client.CodeAt(context.Background(), toAddress, nil)
-	//fmt.Println("to is contract?", len(code) > 0)
+	code, err := client.CodeAt(context.Background(), toAddress, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("code len: %d, hex: %x\n", len(code), code)
+
 }
